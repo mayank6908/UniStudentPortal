@@ -918,21 +918,23 @@
     window.addEventListener('DOMContentLoaded', async () => {
       lucide.createIcons();
       initPortalTheme();
-      if (typeof firebase !== 'undefined') {
-        firebase.initializeApp(firebaseConfig);
+
+      if (typeof firebase !== 'undefined' && firebaseConfig && firebaseConfig.apiKey) {
+        if (!firebase.apps.length) {
+          firebase.initializeApp(firebaseConfig);
+        }
         db = firebase.firestore();
+
+        try {
+          if (!firebase.auth().currentUser) {
+            await firebase.auth().signInAnonymously();
+          }
+        } catch (err) {
+          console.error("Anonymous auth failed:", err.message);
+        }
       }
 
-      // Restore student authentication session from localStorage
-      const savedStudent = localStorage.getItem('loggedStudent');
-      if (savedStudent) {
-        loggedStudent = JSON.parse(savedStudent);
-        
-        // Trigger real-time attendance listener immediately
-        listenMyAttendance();
-      }
-
-      checkExistingLogin();
+      await checkExistingLogin();
     });
 
     async function checkExistingLogin() {
@@ -1180,42 +1182,59 @@
     
 
 
+    async function ensureAnonymousAuth() {
+      if (!firebase.auth().currentUser) {
+        await firebase.auth().signInAnonymously();
+      }
+      return firebase.auth().currentUser;
+    }
+
     async function handleStudentLogin(e) {
       e.preventDefault();
+      const submitBtn = e.target.querySelector('button[type="submit"]');
+      const originalBtnHtml = submitBtn.innerHTML;
+
       const classId = document.getElementById('loginClassId').value;
       const rawInput = document.getElementById('loginPrn').value.trim().toUpperCase();
       const deviceId = getDeviceId();
 
-      if (!db) return alert("Database loading...");
-
-      // Map each class to its allowed stream prefixes
-      const classPrefixesMap = {
-        'FY-Class1-CE': ['CE'],
-        'FY-Class2-CE-IT-RA': ['CE', 'IT', 'RA'],
-        'FY-Class3-AIDS': ['AIDS']
-      };
-
-      let prefixes = classPrefixesMap[classId];
-      if (!prefixes) {
-        prefixes = [];
-        const upperClass = classId.toUpperCase();
-        if (upperClass.includes('CE')) prefixes.push('CE');
-        if (upperClass.includes('IT')) prefixes.push('IT');
-        if (upperClass.includes('RA')) prefixes.push('RA');
-        if (upperClass.includes('AIDS')) prefixes.push('AIDS');
+      if (!db) {
+        openPortalNoticeModal("Database Unavailable", "Firebase is still initializing. Please try again in a moment.", "error");
+        return;
       }
 
-      const numericOnly = rawInput.replace(/^(CE|IT|RA|AIDS)/i, '');
-      const candidatePrns = Array.from(new Set([
-        ...prefixes.map(prefix => `${prefix}${numericOnly}`),
-        rawInput
-      ]));
+      submitBtn.disabled = true;
+      submitBtn.innerText = "Authenticating...";
 
       try {
+        // Ensure anonymous auth succeeded before touching Firestore
+        await ensureAnonymousAuth();
+
+        const classPrefixesMap = {
+          'FY-Class1-CE': ['CE'],
+          'FY-Class2-CE-IT-RA': ['CE', 'IT', 'RA'],
+          'FY-Class3-AIDS': ['AIDS']
+        };
+
+        let prefixes = classPrefixesMap[classId];
+        if (!prefixes) {
+          prefixes = [];
+          const upperClass = classId.toUpperCase();
+          if (upperClass.includes('CE')) prefixes.push('CE');
+          if (upperClass.includes('IT')) prefixes.push('IT');
+          if (upperClass.includes('RA')) prefixes.push('RA');
+          if (upperClass.includes('AIDS')) prefixes.push('AIDS');
+        }
+
+        const numericOnly = rawInput.replace(/^(CE|IT|RA|AIDS)/i, '');
+        const candidatePrns = Array.from(new Set([
+          ...prefixes.map(prefix => `${prefix}${numericOnly}`),
+          rawInput
+        ]));
+
         const studentListRef = db.collection('students').doc(classId).collection('studentList');
         let matchedDoc = null;
 
-        // 1. Find the student document
         for (const candidate of candidatePrns) {
           const snap = await studentListRef.doc(`STU_${candidate}`).get();
           if (snap.exists) {
@@ -1247,17 +1266,14 @@
         const docId = matchedDoc.id;
         const data = matchedDoc.data();
 
-        // 2. CHECK A: Direct document read on deviceLocks/{deviceId} (No collectionGroup index needed!)
         const deviceLockSnap = await db.collection('deviceLocks').doc(deviceId).get();
         if (deviceLockSnap.exists) {
           const lockInfo = deviceLockSnap.data();
           if (lockInfo.studentId && lockInfo.studentId !== docId) {
-            // Verify the original student is still bound to this device in Firestore
             const ownerClass = lockInfo.classId || classId;
             const ownerDocSnap = await db.collection('students').doc(ownerClass)
               .collection('studentList').doc(lockInfo.studentId).get();
 
-            // Only block if the owner's account hasn't been reset by a teacher
             if (ownerDocSnap.exists && ownerDocSnap.data().boundDeviceId === deviceId) {
               openPortalNoticeModal(
                 "Device Already Registered",
@@ -1269,10 +1285,8 @@
           }
         }
 
-        // 3. CHECK B: Fallback local device lock check
         const localBoundStudent = JSON.parse(localStorage.getItem('ap_bound_device_owner') || 'null');
         if (localBoundStudent && localBoundStudent.id !== docId) {
-          // Also allow login if the teacher cleared the lock on the previous account
           if (!deviceLockSnap.exists || deviceLockSnap.data().studentId !== localBoundStudent.id) {
             localStorage.removeItem('ap_bound_device_owner');
           } else {
@@ -1285,12 +1299,11 @@
           }
         }
 
-        // 4. CHECK C: Is THIS STUDENT ACCOUNT already bound to a different phone?
         if (data.boundDeviceId && data.boundDeviceId !== deviceId) {
-          return openDeviceLockModal(data, classId, docId);
+          openDeviceLockModal(data, classId, docId);
+          return;
         }
 
-        // 5. Bind device <-> student in Firestore (both studentList and deviceLocks) & localStorage
         const resolvedPrn = data.prn || candidatePrns[0];
         await matchedDoc.ref.update({ boundDeviceId: deviceId });
         await db.collection('deviceLocks').doc(deviceId).set({
@@ -1320,7 +1333,14 @@
 
         showDashboard();
       } catch (err) {
-        alert("Login Error: " + err.message);
+        console.error("Login Error:", err);
+        const hint = err.code === 'auth/admin-restricted-operation' || err.code === 'auth/operation-not-allowed'
+          ? "Enable <strong>Anonymous</strong> sign-in in Firebase Console → Authentication → Sign-in method."
+          : err.message;
+        openPortalNoticeModal("Authentication Failed", hint, "error");
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.innerHTML = originalBtnHtml;
       }
     }
 
