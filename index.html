@@ -43,6 +43,14 @@
       width: 100% !important;
     }
 
+    #reader video {
+      width: 100% !important;
+      height: auto !important;
+      border-radius: 1rem;
+      object-fit: cover;
+      image-rendering: -webkit-optimize-contrast;
+    }
+
     #reader__dashboard_section_swaplink,
     #reader__filescan_input {
       display: none !important;
@@ -407,8 +415,40 @@
             <span>Open Camera Scanner</span>
           </button>
 
-          <div id="qrScannerContainer" class="hidden overflow-hidden rounded-2xl border-2 border-dashed border-indigo-500/50 bg-slate-950 p-2 relative">
-            <div id="reader" class="w-full"></div>
+          <div id="qrScannerContainer" class="hidden overflow-hidden rounded-2xl border-2 border-dashed border-indigo-500/50 bg-slate-950 p-2 relative space-y-2">
+            <div id="reader" class="w-full overflow-hidden rounded-xl"></div>
+
+            <!-- Last-Bench Zoom Controls -->
+            <div id="scannerZoomControls" class="hidden px-2.5 py-2 rounded-xl bg-slate-900/95 border border-slate-800 space-y-2">
+              <div class="flex items-center justify-between text-[10.5px] font-bold">
+                <span class="text-slate-300 flex items-center gap-1.5">
+                  <i data-lucide="zoom-in" class="w-3.5 h-3.5 text-teal-400"></i>
+                  <span>Camera Zoom</span>
+                </span>
+                <span id="zoomLevelLabel" class="font-mono text-teal-400">1.0×</span>
+              </div>
+
+              <button type="button" onclick="refocusScannerCamera(this)"
+                class="px-2 py-0.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600 text-indigo-300 hover:text-white border border-indigo-500/30 text-[10px] font-bold transition">
+                Refocus
+              </button>
+
+              <div class="flex items-center gap-2">
+                <button type="button" onclick="adjustScannerZoom(-0.5)"
+                  class="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-extrabold text-sm flex items-center justify-center shrink-0">−</button>
+                <input type="range" id="scannerZoomSlider" min="1" max="5" step="0.1" value="1"
+                  oninput="applyScannerZoom(parseFloat(this.value))"
+                  class="w-full accent-indigo-500 h-1.5 bg-slate-800 rounded-lg cursor-pointer">
+                <button type="button" onclick="adjustScannerZoom(0.5)"
+                  class="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-extrabold text-sm flex items-center justify-center shrink-0">+</button>
+              </div>
+
+              <div class="grid grid-cols-3 gap-1.5 text-[10px] font-bold">
+                <button type="button" onclick="applyScannerZoom(1)" class="py-1 rounded-lg bg-slate-800 hover:bg-indigo-600 text-slate-200 transition">1× Front</button>
+                <button type="button" onclick="applyScannerZoom(2)" class="py-1 rounded-lg bg-slate-800 hover:bg-indigo-600 text-slate-200 transition">2× Mid</button>
+                <button type="button" onclick="applyScannerZoom(3)" class="py-1 rounded-lg bg-slate-800 hover:bg-indigo-600 text-slate-200 transition">3× Back</button>
+              </div>
+            </div>
           </div>
 
           <div id="scanResultStatus" class="hidden p-3 rounded-2xl text-xs font-bold leading-snug"></div>
@@ -428,7 +468,7 @@
         <div id="section-overview" class="md:col-span-2 bg-slate-900/80 backdrop-blur-xl p-4 sm:p-5 rounded-3xl border border-slate-800 shadow-xl space-y-4 sm:space-y-5">
 
           <!-- MOBILE-ONLY PIE CHART CARD (ABOVE ATTENDANCE OVERVIEW) -->
-          <div id="section-mobile-chart" class="md:hidden bg-slate-900/80 backdrop-blur-xl p-4 sm:p-5 rounded-3xl border border-slate-800 shadow-xl space-y-3">
+          <div id="section-mobile-chart" class="bg-slate-950/60 p-4 sm:p-5 rounded-2xl border border-slate-800/80 space-y-3">
             <div class="flex items-center justify-between border-b border-slate-800/80 pb-2.5">
               <div>
                 <h3 class="font-extrabold text-sm text-white">Attendance Breakdown</h3>
@@ -474,10 +514,6 @@
             </div>
             
             <div class="hidden md:flex items-center gap-2">
-              <button onclick="openFacultyDirectoryModal()" class="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-bold rounded-xl transition flex items-center justify-center gap-1.5 shadow-md">
-                <i data-lucide="users" class="w-3.5 h-3.5 text-indigo-400"></i>
-                <span>Faculty Info</span>
-              </button>
 
               <button onclick="openLeaveModal()" class="px-3 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold rounded-xl transition flex items-center justify-center gap-1.5 shadow-md">
                 <i data-lucide="calendar-off" class="w-3.5 h-3.5"></i>
@@ -1589,7 +1625,11 @@
       }
     }
 
-    function startScanner() {
+    let currentZoomLevel = 1;
+    let activeVideoTrack = null;
+    let zoomMonitorTimer = null;
+
+    async function startScanner() {
       const container = document.getElementById('qrScannerContainer');
       const btn = document.getElementById('camToggleBtn');
 
@@ -1601,77 +1641,349 @@
       lucide.createIcons();
 
       isScanning = true;
+      currentZoomLevel = 1;
 
-      scannerInstance = new Html5QrcodeScanner("reader", {
-        fps: 10,
-        qrbox: { width: 220, height: 220 },
-        aspectRatio: 1.0,
-        showTorchButtonIfSupported: true,
-        rememberLastUsedCamera: true,
-        supportedScanTypes: [Html5QrcodeScanType.SCAN_TYPE_CAMERA]
-      }, false);
+      if (scannerInstance) {
+        try { await scannerInstance.stop(); } catch (_) {}
+        try { scannerInstance.clear(); } catch (_) {}
+      }
 
-      scannerInstance.render(onScanSuccess, onScanError);
+      // 1. Enable native OS/hardware BarcodeDetector for sharper distant decoding
+      scannerInstance = new Html5Qrcode("reader", {
+        experimentalFeatures: {
+          useBarCodeDetectorIfSupported: true
+        }
+      });
+
+      // 2. Wide, high-res scan config (no forced 1:1 crop so full 1080p sensor is used)
+      const scanConfig = {
+        fps: 15,
+        qrbox: (viewfinderWidth, viewfinderHeight) => {
+          const minEdge = Math.min(viewfinderWidth, viewfinderHeight);
+          const size = Math.max(240, Math.floor(minEdge * 0.85));
+          return { width: size, height: size };
+        },
+        disableFlip: true, // Speeds up decoding (projector QR is never mirrored)
+        videoConstraints: {
+          facingMode: { exact: "environment" },
+          width: { min: 1280, ideal: 1920, max: 3840 },
+          height: { min: 720, ideal: 1080, max: 2160 }
+        }
+      };
+
+      try {
+        await scannerInstance.start(
+          { facingMode: { exact: "environment" } },
+          scanConfig,
+          onScanSuccess,
+          onScanError
+        );
+      } catch (err) {
+        // Fallback for devices without a strict rear camera or 1080p constraint
+        try {
+          await scannerInstance.start(
+            { facingMode: "environment" },
+            {
+              fps: 15,
+              disableFlip: true,
+              qrbox: { width: 250, height: 250 }
+            },
+            onScanSuccess,
+            onScanError
+          );
+        } catch (fallbackErr) {
+          console.error("Camera start failed:", fallbackErr);
+          stopScanner();
+          openPortalNoticeModal(
+            "Camera Error",
+            "Could not access the rear camera. Please allow camera permission in your browser settings.",
+            "error"
+          );
+          return;
+        }
+      }
+
+      // 3. Apply sharp continuous autofocus & bind zoom controls once video stream starts
+      if (zoomMonitorTimer) clearInterval(zoomMonitorTimer);
+      zoomMonitorTimer = setInterval(async () => {
+        const video = document.querySelector('#reader video');
+        if (video && video.srcObject) {
+          const tracks = video.srcObject.getVideoTracks();
+          if (tracks && tracks.length > 0) {
+            activeVideoTrack = tracks[0];
+            clearInterval(zoomMonitorTimer);
+            zoomMonitorTimer = null;
+
+            await applyBestCameraQuality(activeVideoTrack);
+            initScannerZoomControls(activeVideoTrack);
+          }
+        }
+      }, 250);
     }
 
-    function stopScanner() {
+    async function applyBestCameraQuality(track) {
+      if (!track || typeof track.getCapabilities !== 'function') return;
+      const caps = track.getCapabilities();
+      const advanced = {};
+
+      // Reduce slight overexposure on bright projector screens
+      if (caps.exposureCompensation) {
+        const minExp = caps.exposureCompensation.min ?? -2;
+        const targetExp = Math.max(minExp, -0.5);
+        try {
+          await track.applyConstraints({
+            advanced: [{ exposureCompensation: targetExp }]
+          });
+        } catch (_) {}
+      }
+
+      // Force continuous autofocus for sharp projector text/QR
+      if (caps.focusMode && caps.focusMode.includes('continuous')) {
+        advanced.focusMode = 'continuous';
+      }
+      // Keep exposure stable against bright projector glare
+      if (caps.exposureMode && caps.exposureMode.includes('continuous')) {
+        advanced.exposureMode = 'continuous';
+      }
+      if (caps.whiteBalanceMode && caps.whiteBalanceMode.includes('continuous')) {
+        advanced.whiteBalanceMode = 'continuous';
+      }
+
+      if (Object.keys(advanced).length > 0) {
+        try {
+          await track.applyConstraints({ advanced: [advanced] });
+        } catch (e) {
+          console.warn('Could not apply advanced focus constraints:', e);
+        }
+      }
+
+      // Request highest clean resolution supported by the lens
+      if (caps.width && caps.height) {
+        try {
+          await track.applyConstraints({
+            width: { ideal: Math.min(caps.width.max || 1920, 1920) },
+            height: { ideal: Math.min(caps.height.max || 1080, 1080) }
+          });
+        } catch (e) {
+          console.warn('Could not upgrade resolution:', e);
+        }
+      }
+    }
+
+    async function refocusScannerCamera(btnEl) {
+      if (!activeVideoTrack || typeof activeVideoTrack.applyConstraints !== 'function') return;
+
+      const origText = btnEl ? btnEl.textContent : 'Refocus';
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = 'Focusing...';
+      }
+
+      const caps = typeof activeVideoTrack.getCapabilities === 'function'
+        ? activeVideoTrack.getCapabilities()
+        : {};
+
+      try {
+        if (caps.focusMode && caps.focusMode.includes('single-shot')) {
+          await activeVideoTrack.applyConstraints({ advanced: [{ focusMode: 'single-shot' }] });
+          setTimeout(async () => {
+            if (caps.focusMode.includes('continuous')) {
+              try {
+                await activeVideoTrack.applyConstraints({ advanced: [{ focusMode: 'continuous' }] });
+              } catch (_) {}
+            }
+          }, 450);
+        } else if (caps.focusMode && caps.focusMode.includes('continuous')) {
+          await activeVideoTrack.applyConstraints({ advanced: [{ focusMode: 'continuous' }] });
+        }
+        if (btnEl) btnEl.textContent = 'Focused ✓';
+      } catch (e) {
+        console.warn('Manual refocus not supported on this device:', e);
+        if (btnEl) btnEl.textContent = 'Auto';
+      } finally {
+        setTimeout(() => {
+          if (btnEl) {
+            btnEl.textContent = origText;
+            btnEl.disabled = false;
+          }
+        }, 900);
+      }
+    }
+
+    async function stopScanner() {
       const container = document.getElementById('qrScannerContainer');
       const btn = document.getElementById('camToggleBtn');
+      const controls = document.getElementById('scannerZoomControls');
+
+      if (zoomMonitorTimer) {
+        clearInterval(zoomMonitorTimer);
+        zoomMonitorTimer = null;
+      }
+      activeVideoTrack = null;
+      currentZoomLevel = 1;
+      if (controls) controls.classList.add('hidden');
 
       btn.innerHTML = `<i data-lucide="camera" class="w-4 h-4"></i><span>Open Camera Scanner</span>`;
       btn.className = "w-full py-3 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-extrabold rounded-xl transition shadow-lg shadow-indigo-600/20 flex items-center justify-center gap-2";
       lucide.createIcons();
 
       if (scannerInstance && isScanning) {
-        scannerInstance.clear().then(() => {
-          container.classList.add('hidden');
-          const hero = document.getElementById('scannerHeroPlaceholder');
-          if (hero) hero.classList.remove('hidden');
-          isScanning = false;
-        }).catch(() => {
-          container.classList.add('hidden');
-          const hero = document.getElementById('scannerHeroPlaceholder');
-          if (hero) hero.classList.remove('hidden');
-          isScanning = false;
-        });
-      } else {
-        container.classList.add('hidden');
-        const hero = document.getElementById('scannerHeroPlaceholder');
-        if (hero) hero.classList.remove('hidden');
-        isScanning = false;
+        try {
+          await scannerInstance.stop();
+        } catch (_) {}
+        try {
+          scannerInstance.clear();
+        } catch (_) {}
       }
+
+      container.classList.add('hidden');
+      const hero = document.getElementById('scannerHeroPlaceholder');
+      if (hero) hero.classList.remove('hidden');
+      isScanning = false;
+    }
+
+    function initScannerZoomControls(track) {
+      const controls = document.getElementById('scannerZoomControls');
+      const slider = document.getElementById('scannerZoomSlider');
+      if (!controls || !slider) return;
+
+      const caps = typeof track.getCapabilities === 'function' ? track.getCapabilities() : {};
+      if (caps.zoom) {
+        slider.min = caps.zoom.min || 1;
+        // Cap at 3.5x max to avoid heavy digital-zoom blur
+        slider.max = Math.min(caps.zoom.max || 3.5, 3.5);
+        slider.step = caps.zoom.step || 0.1;
+      } else {
+        slider.min = 1;
+        slider.max = 3;
+        slider.step = 0.1;
+      }
+
+      slider.value = 1;
+      currentZoomLevel = 1;
+      const label = document.getElementById('zoomLevelLabel');
+      if (label) label.textContent = '1.0×';
+      controls.classList.remove('hidden');
+      lucide.createIcons();
+    }
+
+    async function applyScannerZoom(value) {
+      const slider = document.getElementById('scannerZoomSlider');
+      const min = slider ? parseFloat(slider.min) : 1;
+      const max = slider ? parseFloat(slider.max) : 4;
+      const clamped = Math.max(min, Math.min(max, value));
+      currentZoomLevel = clamped;
+
+      if (slider) slider.value = clamped;
+      const label = document.getElementById('zoomLevelLabel');
+      if (label) label.textContent = `${clamped.toFixed(1)}×`;
+
+      // Try native hardware/optical zoom first
+      let hardwareZoomApplied = false;
+      if (activeVideoTrack && typeof activeVideoTrack.getCapabilities === 'function') {
+        const caps = activeVideoTrack.getCapabilities();
+        if (caps.zoom && typeof activeVideoTrack.applyConstraints === 'function') {
+          try {
+            await activeVideoTrack.applyConstraints({
+              advanced: [{ zoom: clamped }]
+            });
+            hardwareZoomApplied = true;
+          } catch (e) {
+            console.warn('Hardware zoom unavailable, falling back to CSS zoom:', e);
+          }
+        }
+      }
+
+      // Smooth visual fallback if hardware zoom isn't supported
+      const video = document.querySelector('#reader video');
+      if (video && !hardwareZoomApplied) {
+        video.style.transformOrigin = 'center center';
+        video.style.transform = `scale(${clamped})`;
+      }
+    }
+
+    function adjustScannerZoom(delta) {
+      applyScannerZoom(currentZoomLevel + delta);
     }
 
     async function onScanSuccess(decodedText) {
       stopScanner();
-      
+
+      const rawText = String(decodedText || '').trim();
+      console.log("Scanned QR payload:", rawText);
+
       const statusBox = document.getElementById('scanResultStatus');
       statusBox.classList.remove('hidden');
 
-      if (!decodedText.includes('class=') || !decodedText.includes('token=')) {
+      let scannedClassId = loggedStudent.classId;
+      let scannedFacCode = 'FAC_dvs';
+      let scannedStartTime = '09:30 AM';
+      let scannedEndTime = '10:30 AM';
+      let scannedToken = '';
+      let scannedSubject = 'Lecture Session';
+      let scannedFaculty = 'Assigned Faculty';
+
+      // NEW: Compact QR format -> "UNIQ|TOKEN|CLASS_ID"
+      if (rawText.startsWith('UNIQ|')) {
+        const parts = rawText.split('|');
+        scannedToken = (parts[1] || '').trim();
+        scannedClassId = (parts[2] || loggedStudent.classId).trim();
+
+        if (!scannedToken) {
+          statusBox.className = "p-3 rounded-2xl text-xs font-bold bg-rose-950/80 text-rose-300 border border-rose-800";
+          statusBox.innerText = "❌ Invalid QR token. Please scan the official classroom QR.";
+          return;
+        }
+
+        // Pull subject, faculty & slot timings straight from Firestore activeQR
+        if (db) {
+          try {
+            const qrDoc = await db.collection('timetableApp').doc('activeQR').get();
+            if (!qrDoc.exists || String(qrDoc.data().token || '').trim() !== scannedToken) {
+              statusBox.className = "p-3 rounded-2xl text-xs font-bold bg-rose-950/80 text-rose-300 border border-rose-800";
+              statusBox.innerText = "⛔ QR Code Expired! Please scan the current live QR code on screen.";
+              return;
+            }
+            const q = qrDoc.data();
+            scannedClassId = q.classId || scannedClassId;
+            scannedFacCode = q.facultyCode || q.facCode || scannedFacCode;
+            scannedStartTime = q.startTime || q.start || scannedStartTime;
+            scannedEndTime = q.endTime || q.end || scannedEndTime;
+            scannedSubject = q.subjectName || q.subject || scannedSubject;
+            scannedFaculty = q.facultyName || q.faculty || scannedFaculty;
+          } catch (err) {
+            console.warn("Error verifying activeQR:", err);
+          }
+        }
+      }
+      // LEGACY: Full URL QR format fallback
+      else if (rawText.includes('class=') && rawText.includes('token=')) {
+        const queryString = rawText.includes('?') ? rawText.split('?')[1] : rawText;
+        const urlParams = new URLSearchParams(queryString);
+        scannedClassId = urlParams.get('class') || loggedStudent.classId;
+        scannedFacCode = urlParams.get('facCode') || 'FAC_dvs';
+        scannedStartTime = urlParams.get('start') || '09:30 AM';
+        scannedEndTime = urlParams.get('end') || '10:30 AM';
+        scannedToken = (urlParams.get('token') || '').trim();
+        scannedSubject = urlParams.get('subject') || 'Lecture Session';
+        scannedFaculty = urlParams.get('faculty') || 'Assigned Faculty';
+
+        if (db) {
+          try {
+            const qrDoc = await db.collection('timetableApp').doc('activeQR').get();
+            if (qrDoc.exists && String(qrDoc.data().token || '').trim() !== scannedToken) {
+              statusBox.className = "p-3 rounded-2xl text-xs font-bold bg-rose-950/80 text-rose-300 border border-rose-800";
+              statusBox.innerText = "⛔ QR Code Expired! Please scan the current live QR code on screen.";
+              return;
+            }
+          } catch (err) {
+            console.warn("Error verifying legacy QR:", err);
+          }
+        }
+      } else {
         statusBox.className = "p-3 rounded-2xl text-xs font-bold bg-rose-950/80 text-rose-300 border border-rose-800";
         statusBox.innerText = "❌ Invalid QR Code format. Please scan the official classroom QR projection.";
         return;
-      }
-
-      const urlParams = new URLSearchParams(decodedText.split('?')[1]);
-      const scannedClassId = urlParams.get('class') || loggedStudent.classId;
-      const scannedFacCode = urlParams.get('facCode') || 'FAC_dvs';
-      const scannedStartTime = urlParams.get('start') || '09:30 AM';
-      const scannedEndTime = urlParams.get('end') || '10:30 AM';
-      const scannedToken = urlParams.get('token');
-      const scannedSubject = urlParams.get('subject') || 'Lecture Session';
-      const scannedFaculty = urlParams.get('faculty') || 'Assigned Faculty';
-
-      if (db) {
-        try {
-          const qrDoc = await db.collection('timetableApp').doc('activeQR').get();
-          if (qrDoc.exists && qrDoc.data().token !== scannedToken) {
-            statusBox.className = "p-3 rounded-2xl text-xs font-bold bg-rose-950/80 text-rose-300 border border-rose-800";
-            statusBox.innerText = "⛔ QR Code Expired! Please scan the current live QR code on screen.";
-            return;
-          }
-        } catch (err) { console.warn(err); }
       }
 
       const now = new Date();
@@ -1716,10 +2028,10 @@
 
         const creditText = slotWeight > 1 ? ` (${slotWeight} Slots Credited)` : '';
         statusBox.className = "p-3 rounded-2xl text-xs font-bold bg-emerald-950/80 text-emerald-300 border border-emerald-800";
-        statusBox.innerText = ` SUCCESS! Checked in for ${scannedSubject}${creditText} at ${timeStr}`;
+        statusBox.innerText = `✅ SUCCESS! Checked in for ${scannedSubject}${creditText} at ${timeStr}`;
       } catch (err) {
         statusBox.className = "p-3 rounded-2xl text-xs font-bold bg-rose-950/80 text-rose-300 border border-rose-800";
-        statusBox.innerText = " Error saving check-in: " + err.message;
+        statusBox.innerText = "Error saving check-in: " + err.message;
       }
     }
 
