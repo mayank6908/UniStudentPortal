@@ -24,7 +24,6 @@ Try out the deployed student portal directly in your browser:
 
 👉 **[Open UniStudentPortal Live Demo](https://unistudentportal.onrender.com)**
 
-*(Replace `https://YOUR-LIVE-DEMO-URL.com` with your actual GitHub Pages / Firebase Hosting / Vercel / Netlify URL.)*
 
 ---
 
